@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"guitarpro-vcs/core/internal/archive"
-	"guitarpro-vcs/core/internal/ast"
+	"guitarpro-vcs/core/internal/parser"
 )
 
 func main() {
@@ -34,13 +34,11 @@ func main() {
 	}
 
 	// TODO: replace placeholder with full XML ->  mapper
-	score := ast.Score{
-		SchemaVersion: 1,
-		Title:         "Untitled",
-		Tracks:        []ast.Track{},
+	score, err := parser.ParseGPIF(extracted.GPIFXML)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	h, _ := ast.ComputeHash(score)
-	score.ASTHash = h
 
 	out := map[string]any{
 		"blobSha256": extracted.BlobSHA256,

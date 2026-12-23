@@ -14,18 +14,29 @@ import (
 const ppqn = 960
 
 type gpifDoc struct {
-	XMLName    xml.Name       `xml:"GPIF"`
-	Score      gpifScore      `xml:"Score"`
-	MasterBars gpifMasterBars `xml:"MasterBars"`
-	Tracks     gpifTracks     `xml:"Tracks"`
-	Rhythms    gpifRhythms    `xml:"Rhythms"`
-	Bars       gpifBars       `xml:"Bars"`
-	Beats      gpifBeats      `xml:"Beats"`
-	Notes      gpifNotes      `xml:"Notes"`
+	XMLName     xml.Name        `xml:"GPIF"`
+	Score       gpifScore       `xml:"Score"`
+	MasterTrack gpifMasterTrack `xml:"MasterTrack"`
+	Tracks      gpifTracks      `xml:"Tracks"`
+	MasterBars  gpifMasterBars  `xml:"MasterBars"`
+	Bars        gpifBars        `xml:"Bars"`
+	Voices      gpifVoices      `xml:"Voices"`
+	Beats       gpifBeats       `xml:"Beats"`
+	Notes       gpifNotes       `xml:"Notes"`
+	Rhythms     gpifRhythms     `xml:"Rhythms"`
 }
 
 type gpifScore struct {
 	Title string `xml:"Title"`
+}
+
+type gpifMasterTrack struct {
+	Automations struct {
+		Automation []struct {
+			Type  string `xml:"Type"`
+			Value string `xml:"Value"`
+		} `xml:"Automation"`
+	} `xml:"Automations"`
 }
 
 type gpifMasterBars struct {
@@ -35,6 +46,7 @@ type gpifMasterBars struct {
 type gpifMasterBar struct {
 	Time    string `xml:"Time"`
 	Tempo   string `xml:"Tempo"`
+	Bars    string `xml:"Bars"`
 	Section struct {
 		Title string `xml:"Title"`
 		Text  string `xml:"Text"`
@@ -66,6 +78,7 @@ type gpifProperty struct {
 	Pitches string `xml:"Pitches"`
 	String  string `xml:"String"`
 	Fret    string `xml:"Fret"`
+	Number  string `xml:"Number"`
 }
 
 type gpifRhythms struct {
@@ -91,6 +104,15 @@ type gpifBars struct {
 type gpifBar struct {
 	ID     string `xml:"id,attr"`
 	Voices string `xml:"Voices"`
+}
+
+type gpifVoices struct {
+	Items []gpifVoice `xml:"Voice"`
+}
+
+type gpifVoice struct {
+	ID    string `xml:"id,attr"`
+	Beats string `xml:"Beats"`
 }
 
 type gpifBeats struct {
@@ -153,6 +175,16 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 		title = "Untitled"
 	}
 
+	defaultTempo := 0
+	for _, auto := range doc.MasterTrack.Automations.Automation {
+		if strings.EqualFold(strings.TrimSpace(auto.Type), "Tempo") {
+			if t := parseTempo(auto.Value); t > 0 {
+				defaultTempo = t
+				break
+			}
+		}
+	}
+
 	rhythms := make(map[string]gpifRhythm, len(doc.Rhythms.Items))
 	for _, r := range doc.Rhythms.Items {
 		if r.ID != "" {
@@ -164,6 +196,13 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 	for _, b := range doc.Bars.Items {
 		if b.ID != "" {
 			barsByID[b.ID] = b
+		}
+	}
+
+	voicesByID := make(map[string]gpifVoice, len(doc.Voices.Items))
+	for _, v := range doc.Voices.Items {
+		if v.ID != "" {
+			voicesByID[v.ID] = v
 		}
 	}
 
@@ -182,9 +221,14 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 	}
 
 	masterBars := make([]ast.MasterBar, 0, len(doc.MasterBars.Items))
+	trackBarIDs := make([][]string, len(doc.Tracks.Items))
+
 	for i, mb := range doc.MasterBars.Items {
 		num, den := parseTimeSignature(mb.Time)
 		tempo := parseTempo(mb.Tempo)
+		if tempo == 0 {
+			tempo = defaultTempo
+		}
 		section := strings.TrimSpace(mb.Section.Title)
 		if section == "" {
 			section = strings.TrimSpace(mb.Section.Text)
@@ -196,6 +240,13 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 			TempoBPM:      tempo,
 			SectionMarker: section,
 		})
+
+		fields := strings.Fields(mb.Bars)
+		for tIdx := range trackBarIDs {
+			if tIdx < len(fields) && fields[tIdx] != "-1" {
+				trackBarIDs[tIdx] = append(trackBarIDs[tIdx], fields[tIdx])
+			}
+		}
 	}
 
 	trackInputs := make([]TrackInput, 0, len(doc.Tracks.Items))
@@ -209,8 +260,8 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 		tuning := parseTuning(tr.Properties.Items)
 		trackKey := fmt.Sprintf("%s::%s::%d", strings.ToLower(name), joinInts(tuning), tIdx)
 
-		var barIDs []string
-		if len(tr.Staves.Staff) > 0 {
+		barIDs := trackBarIDs[tIdx]
+		if len(barIDs) == 0 && len(tr.Staves.Staff) > 0 {
 			barIDs = strings.Fields(tr.Staves.Staff[0].Bars)
 		}
 
@@ -227,55 +278,72 @@ func ParseGPIF(xmlBytes []byte) (*ast.Score, error) {
 			voices := make([]ast.Voice, 0, len(voiceIDs))
 
 			for vIdx, vID := range voiceIDs {
-				beat, hasBeat := beatsByID[vID]
-				if !hasBeat {
+				if vID == "-1" || vID == "" {
+					continue
+				}
+				voice, hasVoice := voicesByID[vID]
+				if !hasVoice {
 					continue
 				}
 
+				beatIDs := strings.Fields(voice.Beats)
+				beats := make([]ast.Beat, 0, len(beatIDs))
 				tickOffset := 0
-				duration := rhythmToTicks(rhythms[beat.Rhythm.Ref])
-				noteIDs := strings.Fields(beat.Notes)
-				notes := make([]ast.Note, 0, len(noteIDs))
 
-				for _, nID := range noteIDs {
-					n, ok := notesByID[nID]
-					if !ok {
+				for _, bID := range beatIDs {
+					beat, hasBeat := beatsByID[bID]
+					if !hasBeat {
 						continue
 					}
-					strNum, fretNum := parseStringFret(n.Properties.Items)
-					midi := openStringMIDI(tuning, strNum) + fretNum + tr.Capo
-					tied := n.Tie != nil && (n.Tie.Destination == "true" || n.Tie.Destination == "")
-					techs := extractTechniques(append(n.Properties.Items, beat.Properties.Items...))
 
-					notes = append(notes, ast.Note{
-						String:     strNum,
-						Fret:       fretNum,
-						MIDI:       midi,
-						Tied:       tied,
-						Techniques: techs,
+					duration := rhythmToTicks(rhythms[beat.Rhythm.Ref])
+					noteIDs := strings.Fields(beat.Notes)
+					notes := make([]ast.Note, 0, len(noteIDs))
+
+					for _, nID := range noteIDs {
+						n, ok := notesByID[nID]
+						if !ok {
+							continue
+						}
+						strNum, fretNum, midiVal, hasMIDI := parseNoteProps(n.Properties.Items)
+						midi := midiVal
+						if !hasMIDI {
+							midi = openStringMIDI(tuning, strNum) + fretNum + tr.Capo
+						}
+						tied := n.Tie != nil && (n.Tie.Destination == "true" || n.Tie.Destination == "")
+						techs := extractTechniques(append(n.Properties.Items, beat.Properties.Items...))
+
+						notes = append(notes, ast.Note{
+							String:     strNum,
+							Fret:       fretNum,
+							MIDI:       midi,
+							Tied:       tied,
+							Techniques: techs,
+						})
+					}
+
+					sort.Slice(notes, func(i, j int) bool {
+						if notes[i].String != notes[j].String {
+							return notes[i].String < notes[j].String
+						}
+						if notes[i].Fret != notes[j].Fret {
+							return notes[i].Fret < notes[j].Fret
+						}
+						return notes[i].MIDI < notes[j].MIDI
 					})
-				}
 
-				sort.Slice(notes, func(i, j int) bool {
-					if notes[i].String != notes[j].String {
-						return notes[i].String < notes[j].String
-					}
-					if notes[i].Fret != notes[j].Fret {
-						return notes[i].Fret < notes[j].Fret
-					}
-					return notes[i].MIDI < notes[j].MIDI
-				})
+					beats = append(beats, ast.Beat{
+						TickOffset:    tickOffset,
+						DurationTicks: duration,
+						IsRest:        len(notes) == 0,
+						Notes:         notes,
+					})
+					tickOffset += duration
+				}
 
 				voices = append(voices, ast.Voice{
 					VoiceIndex: vIdx,
-					Beats: []ast.Beat{
-						{
-							TickOffset:    tickOffset,
-							DurationTicks: duration,
-							IsRest:        len(notes) == 0,
-							Notes:         notes,
-						},
-					},
+					Beats:      beats,
 				})
 			}
 
@@ -386,11 +454,14 @@ func parseTuning(props []gpifProperty) []int {
 	return []int{40, 45, 50, 55, 59, 64}
 }
 
-func parseStringFret(props []gpifProperty) (int, int) {
+func parseNoteProps(props []gpifProperty) (int, int, int, bool) {
 	strNum := 1
 	fretNum := 0
+	midiVal := 0
+	hasMIDI := false
+
 	for _, p := range props {
-		switch strings.ToLower(p.Name) {
+		switch strings.ToLower(strings.TrimSpace(p.Name)) {
 		case "string":
 			if v, err := strconv.Atoi(strings.TrimSpace(p.String)); err == nil && v > 0 {
 				strNum = v
@@ -399,9 +470,14 @@ func parseStringFret(props []gpifProperty) (int, int) {
 			if v, err := strconv.Atoi(strings.TrimSpace(p.Fret)); err == nil && v >= 0 {
 				fretNum = v
 			}
+		case "midi":
+			if v, err := strconv.Atoi(strings.TrimSpace(p.Number)); err == nil && v >= 0 {
+				midiVal = v
+				hasMIDI = true
+			}
 		}
 	}
-	return strNum, fretNum
+	return strNum, fretNum, midiVal, hasMIDI
 }
 
 func openStringMIDI(tuning []int, stringNum int) int {
