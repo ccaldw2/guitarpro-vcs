@@ -1,0 +1,14 @@
+# Binaries & build outputs
+bin/
+core/core
+core/core.exe
+dist/
+build/
+*.exe
+
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.env*
+!.env.example
