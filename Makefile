@@ -10,5 +10,8 @@ build:
 inspect: build
 	./$(BIN) inspect $(TEST)/"$(FILE)" 
 
+diff: build
+	./$(BIN) diff $(TEST)/"$(OLD)" $(TEST)/"$(NEW)"
+
 clean:
 	rm -f $(BIN)
