@@ -1,9 +1,14 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
 	"os"
+	"time"
 
 	"guitarpro-vcs/core/internal/archive"
 	"guitarpro-vcs/core/internal/ast"
@@ -11,64 +16,121 @@ import (
 	"guitarpro-vcs/core/internal/parser"
 )
 
+const (
+	maxInspectBytes = 64 << 20
+	maxDiffJSONSize = 128 << 20
+)
+
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: gpcore <inspect|diff> <args>")
-		os.Exit(1)
+	addr := os.Getenv("GPVCS_ADDR")
+	if addr == "" {
+		addr = ":8080"
 	}
 
-	switch os.Args[1] {
-	case "inspect":
-		extracted, score := loadScore(os.Args[2])
-		out := map[string]any{
-			"blobSha256": extracted.BlobSHA256,
-			"xmlBytes":   len(extracted.GPIFXML),
-			"score":      score,
-		}
-		writeJSON(out)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", handleHealthz)
+	mux.HandleFunc("POST /v1/inspect", handleInspect)
+	mux.HandleFunc("POST /v1/diff", handleDiff)
 
-	case "diff":
-		if len(os.Args) < 4 {
-			fmt.Fprintln(os.Stderr, "usage: gpcore diff <old.gp> <new.gp>")
-			os.Exit(1)
-		}
-		_, oldScore := loadScore(os.Args[2])
-		_, newScore := loadScore(os.Args[3])
-		writeJSON(diff.DiffScores(oldScore, newScore))
-
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
-		os.Exit(1)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           loggingMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	log.Printf("gpvcs api listening on %s", addr)
+	log.Fatal(srv.ListenAndServe())
 }
 
-func loadScore(path string) (*archive.ExtractedScore, *ast.Score) {
-	raw, err := os.ReadFile(path)
+func handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func handleInspect(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxInspectBytes))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
+	extracted, score, err := parseRawGP(raw)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"blobSha256": extracted.BlobSHA256,
+		"xmlBytes":   len(extracted.GPIFXML),
+		"score":      score,
+	})
+}
+
+func handleDiff(w http.ResponseWriter, r *http.Request) {
+	var req diffRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxDiffJSONSize)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid json body: %v", err))
+		return
+	}
+	if req.OldBase64 == "" || req.NewBase64 == "" {
+		writeError(w, http.StatusBadRequest, "oldBase64 and newBase64 are required")
+		return
+	}
+
+	oldBytes, err := base64.StdEncoding.DecodeString(req.OldBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid oldBase64: %v", err))
+		return
+	}
+	newBytes, err := base64.StdEncoding.DecodeString(req.NewBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid newBase64: %v", err))
+		return
+	}
+
+	_, oldScore, err := parseRawGP(oldBytes)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("old score error: %v", err))
+		return
+	}
+	_, newScore, err := parseRawGP(newBytes)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("new score error: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, diff.DiffScores(oldScore, newScore))
+}
+
+func parseRawGP(raw []byte) (*archive.ExtractedScore, *ast.Score, error) {
+	if len(raw) == 0 {
+		return nil, nil, fmt.Errorf("empty .gp payload")
+	}
 	extracted, err := archive.ExtractGPIF(raw)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return nil, nil, err
 	}
-
 	score, err := parser.ParseGPIF(extracted.GPIFXML)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return nil, nil, err
 	}
-
-	return extracted, score
+	return extracted, score, nil
 }
 
-func writeJSON(v any) {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }

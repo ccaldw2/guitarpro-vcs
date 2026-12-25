@@ -7,6 +7,9 @@ TEST := $(CORE_DIR)/testdata
 build:
 	go -C $(CORE_DIR) build -o core ./cmd/core
 
+api:
+	GPVCS_ADDR=:8080 go -C $(CORE_DIR) run ./cmd/api
+
 inspect: build
 	./$(BIN) inspect $(TEST)/"$(FILE)" 
 
