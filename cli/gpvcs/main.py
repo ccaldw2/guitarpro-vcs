@@ -5,8 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from app.client import APIError, diff_scores, inspect_score
-from app.formatters import format_diff, format_inspect
+from gpvcs.client import APIError, diff_scores, inspect_score
+from gpvcs.formatters import format_diff, format_inspect
 
 
 def build_parser() -> argparse.ArgumentParser:
