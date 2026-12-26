@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpvcs"
+version = "0.1.0"
+description = "Python CLI for Guitar Pro semantic VCS"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+gpvcs = "gpvcs.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["gpvcs*"]
