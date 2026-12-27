@@ -14,7 +14,7 @@ NEW  ?= 25_music_edit.gp
 .PHONY: build api inspect diff venv install-cli clean
 
 build:
-	go -C $(CORE_DIR) build -o core ./cmd/core
+	go -C $(CORE_DIR) build -o core ./cmd/api
 
 api:
 	GPVCS_ADDR=:8080 go -C $(CORE_DIR) run ./cmd/api
