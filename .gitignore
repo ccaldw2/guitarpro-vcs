@@ -5,6 +5,7 @@ core/core.exe
 dist/
 build/
 *.exe
+.gpvcs/
 
 # Python
 __pycache__/
