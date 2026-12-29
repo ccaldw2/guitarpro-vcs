@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import urllib.parse
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -22,46 +23,37 @@ def resolve_url(api_url: str | None = None) -> str:
 
 
 def _request_json(
-    url: str,
-    body: bytes,
-    content_type: str,
-    timeout: float = 15.0,
-) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": content_type},
-        method="POST",
-    )
+    method: str,
+    base_url: str,
+    path: str,
+    query: dict[str, str] | None = None,
+    body: bytes | None = None,
+    content_type: str | None = None,
+) -> Any:
+    url = base_url.rstrip("/") + path
+    if query:
+        filtered = {k: v for k, v in query.items() if v != ""}
+        if filtered:
+            url += "?" + urllib.parse.urlencode(filtered)
+
+    headers: dict[str, str] = {}
+    if content_type:
+        headers["Content-Type"] = content_type
+
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = resp.read().decode("utf-8")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        raise APIError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
+      detail = exc.read().decode("utf-8", errors="replace").strip()
+      raise APIError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
     except urllib.error.URLError as exc:
-        raise APIError(f"Failed to connect to {url}: {exc.reason}") from exc
+      raise APIError(f"connection error: {exc.reason}") from exc
 
-    try:
-        return json.loads(payload)
-    except json.JSONDecodeError as exc:
-        raise APIError(f"Invalid JSON response: {exc}") from exc
+def inspect_score(base_url: str, sha: str) -> dict[str, Any]:
+    return _request_json("GET", base_url, "/inspect", query={"sha": sha})
 
 
-def inspect_score(gp_path: Path, api_url: str | None = None) -> dict[str, Any]:
-    if not gp_path.is_file():
-        raise APIError(f"File not found: {gp_path}")
-    url = f"{resolve_url(api_url)}/v1/inspect"
-    return _request_json(url, gp_path.read_bytes(), "application/octet-stream")
-
-
-def diff_scores(old_path: Path, new_path: Path, api_url: str | None = None) -> dict[str, Any]:
-    for p in (old_path, new_path):
-        if not p.is_file():
-            raise APIError(f"File not found: {p}")
-    url = f"{resolve_url(api_url)}/v1/diff"
-    encoded = json.dumps({
-        "oldBase64": base64.b64encode(old_path.read_bytes()).decode("ascii"),
-        "newBase64": base64.b64encode(new_path.read_bytes()).decode("ascii"),
-    }).encode("utf-8")
-    return _request_json(url, encoded, "application/json")
+def diff_refs(base_url: str, base: str, target: str) -> dict[str, Any]:
+    return _request_json("GET", base_url, "/diff", query={"base": base, "target": target})
