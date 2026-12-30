@@ -3,7 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 
-def format_inspect(data: dict[str, Any]) -> str:
+def reformat_song_data(data: dict[str, Any]) -> str:
+    """Reformats sheet music data into a string.
+
+    Keyword arguments: 
+    data -- An object containing all song data.
+    """
     score = data.get("score") or {}
     tracks = score.get("tracks") or []
     master_bars = score.get("masterBars") or []
@@ -98,32 +103,6 @@ def format_commit(payload: dict[str, Any], branch: str) -> str:
         f"blob:     {blob}\n"
         f"branch:   {branch}"
     )
-
-
-def format_inspect(data: dict[str, Any]) -> str:
-    score = data.get("score") or {}
-    tracks = score.get("tracks") or []
-    master_bars = score.get("masterBars") or []
-    ast_hash = str(score.get("astHash") or "")
-    blob_sha = str(data.get("blobSha256") or "")
-
-    lines = [
-        f"Title:    {score.get('title') or 'Untitled'}",
-        f"AST Hash: {ast_hash[:16] if ast_hash else 'n/a'}",
-        f"Blob SHA: {blob_sha[:16] if blob_sha else 'n/a'}",
-        f"XML Size: {data.get('xmlBytes', 0)} bytes",
-        f"Bars:     {len(master_bars)}",
-        f"Tracks ({len(tracks)}):",
-    ]
-
-    for track in tracks:
-        t_hash = str(track.get("trackHash") or "")[:12]
-        bar_count = len(track.get("bars") or [])
-        capo = track.get("capo", 0)
-        capo_part = f", capo {capo}" if capo else ""
-        lines.append(f"  - {track.get('name') or 'Unnamed'} ({bar_count} bars, {t_hash}{capo_part})")
-
-    return "\n".join(lines)
 
 
 def format_diff(report: dict[str, Any]) -> str:
