@@ -51,9 +51,33 @@ def _request_json(
     except urllib.error.URLError as exc:
       raise APIError(f"connection error: {exc.reason}") from exc
 
-def inspect_score(base_url: str, sha: str) -> dict[str, Any]:
-    return _request_json("GET", base_url, "/inspect", query={"sha": sha})
+
+def _encode_b64(file_path: str) -> str:
+    return base64.b64encode(Path(file_path).read_bytes()).decode("ascii")
 
 
-def diff_refs(base_url: str, base: str, target: str) -> dict[str, Any]:
-    return _request_json("GET", base_url, "/diff", query={"base": base, "target": target})
+def inspect_score(base_url: str, target: str, version: str = "v1") -> dict[str, Any]:
+    v = version.strip("/") or "v1"
+    payload = json.dumps({"base64": _encode_b64(target)}).encode("utf-8")
+    return _request_json(
+        "POST",
+        base_url,
+        f"/{v}/inspect",
+        body=payload,
+        content_type="application/json",
+    )
+
+
+def diff_refs(base_url: str, base: str, target: str, version: str = "v1") -> dict[str, Any]:
+    v = version.strip("/") or "v1"
+    payload = json.dumps({
+        "oldBase64": _encode_b64(base),
+        "newBase64": _encode_b64(target),
+    }).encode("utf-8")
+    return _request_json(
+        "POST",
+        base_url,
+        f"/{v}/diff",
+        body=payload,
+        content_type="application/json",
+    )

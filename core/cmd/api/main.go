@@ -52,7 +52,7 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 func handleInspect(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 
-	raw, tooLarge, err := readBounded(r.Body, maxInspectBytes)
+	body, tooLarge, err := readBounded(r.Body, maxInspectBytes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -61,8 +61,23 @@ func handleInspect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("payload exceeds %d bytes", maxInspectBytes))
 		return
 	}
+	var req inspectRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid json body: %v", err))
+		return
+	}
+	if req.Base64 == "" {
+		writeError(w, http.StatusBadRequest, "base64 is required")
+		return
+	}
 
-	extracted, score, err := parseRawGP(raw)
+	bytes, err := base64.StdEncoding.DecodeString(req.Base64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid base64: %v", err))
+		return
+	}
+
+	extracted, score, err := parseRawGP(bytes)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
